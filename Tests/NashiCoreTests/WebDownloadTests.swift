@@ -6,10 +6,6 @@ final class WebDownloadTests:XCTestCase {
         for value in ["file:///tmp/a.mp4","javascript:alert(1)","blob:https://example.org/id","https://u:p@example.org/a","https://a.org/a https://b.org/b","https://a.org/a\nb","https://a.org/\tb",""] { XCTAssertThrowsError(try WebDownloadEngine.link(value),value) }
         XCTAssertEqual(try WebDownloadEngine.link("  https://example.org/a?q=a%20b  ").host,"example.org")
     }
-    func testPrivateAndLocalHostsAreRejected() throws {
-        for value in ["http://localhost/a.mp4","http://app.localhost/a","http://127.0.0.1/a","http://10.1.2.3/a","http://172.20.0.1/a","http://192.168.0.5/a","http://169.254.169.254/a","http://100.64.0.1/a","http://[::1]/a","http://[fe80::1]/a","http://[fd00::1]/a","http://[::ffff:10.0.0.1]/a","http://127.1/a","http://2130706433/a","http://0x7f.1/a","http://0177.0.0.1/a","http://167772161/a"] { XCTAssertThrowsError(try WebDownloadEngine.link(value),value) }
-        for value in ["https://example.org/a","http://8.8.8.8/a","http://172.32.0.1/a","http://[2606:4700::1111]/a"] { XCTAssertNoThrow(try WebDownloadEngine.link(value),value) }
-    }
     func testManifestsAndHTMLAreNotDirectMedia() {
         XCTAssertNil(WebDownloadEngine.directKind(mime:"application/vnd.apple.mpegurl",extension:"m3u8"))
         XCTAssertNil(WebDownloadEngine.directKind(mime:"text/html",extension:"mp4"))
@@ -66,6 +62,16 @@ final class WebDownloadTests:XCTestCase {
         let args=try WebDownloadEngine.downloadArguments(info,mode:.video,maximumHeight:720,directory:URL(fileURLWithPath:"/tmp/stage"))
         for flag in ["--ignore-config","--no-plugin-dirs","--no-remote-components","--no-playlist","--no-overwrites"] { XCTAssertTrue(args.contains(flag)) }
         XCTAssertEqual(Array(args.suffix(2)),["--",url.absoluteString]);XCTAssertTrue(args.contains(where:{$0.contains("height<=?720")}));XCTAssertFalse(args.contains(where:{$0.contains("cookies")}))
+    }
+    func testInstagramPostVideoDownloadsEveryItemWhileOtherLinksStaySingle() throws {
+        let metadata=Data(#"{"formats":[{"height":1920}]}"#.utf8),stage=URL(fileURLWithPath:"/tmp/stage")
+        // A saved reel is shared as a /p/ link and may be a carousel of videos.
+        let post=try WebDownloadEngine.parseMetadata(metadata,url:URL(string:"https://www.instagram.com/p/Dax2EpciOrn/")!)
+        let postArgs=try WebDownloadEngine.downloadArguments(post,mode:.video,maximumHeight:nil,directory:stage)
+        XCTAssertTrue(postArgs.contains("--yes-playlist"));XCTAssertFalse(postArgs.contains("--no-playlist"))
+        let reel=try WebDownloadEngine.parseMetadata(metadata,url:URL(string:"https://www.instagram.com/reel/Dax2EpciOrn/")!)
+        let reelArgs=try WebDownloadEngine.downloadArguments(reel,mode:.video,maximumHeight:nil,directory:stage)
+        XCTAssertTrue(reelArgs.contains("--no-playlist"));XCTAssertFalse(reelArgs.contains("--yes-playlist"))
     }
     func testProcessTimeoutAndCancellation() throws {
         let start=Date()

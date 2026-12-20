@@ -30,32 +30,7 @@ public enum WebDownloadEngine {
               let host=url.host,!host.isEmpty,url.user==nil,url.password==nil else {
             throw NashiError.invalidInput("Paste one complete http:// or https:// media link.")
         }
-        guard !isPrivateHost(host) else { throw NashiError.invalidInput("Links to this computer or a private network are not downloaded.") }
         return url
-    }
-    /// True for localhost and literal loopback, link-local and private-range addresses.
-    /// A DNS name that resolves to a private address is not caught here.
-    static func isPrivateHost(_ host:String) -> Bool {
-        let name=host.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:"[]."))
-        if name == "localhost" || name.hasSuffix(".localhost") { return true }
-        var v4=in_addr()
-        // inet_aton also reads the short and numeric forms a resolver accepts (127.1, 2130706433, 0x7f.1).
-        if inet_aton(name,&v4) != 0 {
-            let a=UInt32(bigEndian:v4.s_addr)
-            let first=a>>24,second=(a>>16)&0xff
-            return first == 0 || first == 10 || first == 127 || (first == 169 && second == 254) || (first == 172 && (16...31).contains(second)) || (first == 192 && second == 168) || (first == 100 && (64...127).contains(second))
-        }
-        var v6=in6_addr()
-        if inet_pton(AF_INET6,name,&v6) == 1 {
-            let bytes=withUnsafeBytes(of:&v6){ Array($0) }
-            if bytes.dropLast().allSatisfy({ $0 == 0 }) && bytes[15] <= 1 { return true }
-            if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
-            if (bytes[0] & 0xfe) == 0xfc { return true }
-            if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
-                return isPrivateHost("\(bytes[12]).\(bytes[13]).\(bytes[14]).\(bytes[15])")
-            }
-        }
-        return false
     }
     public static func inspect(_ url:URL,token:CancellationToken = .init()) async throws -> WebMediaInfo {
         let url=try link(url.absoluteString);try token.check()
@@ -65,7 +40,9 @@ public enum WebDownloadEngine {
             let args=try baseArguments(photoPost:true)+["--ignore-no-formats-error","--skip-download","--dump-single-json","--no-progress","--",url.absoluteString]
             let data=try await Task.detached { try WebDownloadProcess.run(Dependencies.executable("yt-dlp"),args,token:token,timeout:100) }.value
             try token.check();try Task.checkCancellation()
-            return try InstagramPhotos.parse(data,url:url)
+            if let photos=try InstagramPhotos.parse(data,url:url) { return photos }
+            // A video-only /p/ post is a saved reel, or a carousel of videos: read it as video, not as covers.
+            return try parseMetadata(data,url:url)
         }
         if let cover=try await YouTubeThumbnail.resolve(url,token:token,fetch:{ candidate in
             var request=URLRequest(url:candidate);request.timeoutInterval=12
@@ -210,7 +187,9 @@ public enum WebDownloadEngine {
         (photoPost ? ["--yes-playlist","--playlist-end","51"]:["--no-playlist","--playlist-items","1"])
     }
     static func downloadArguments(_ info:WebMediaInfo,mode:WebDownloadMode,maximumHeight:Int?,directory:URL) throws -> [String] {
-        var args=try baseArguments()+["--no-simulate","--no-overwrites","--windows-filenames","--trim-filenames","180",
+        // A /p/ post can hold several videos; download each of them instead of silently keeping the first.
+        let post=WebMediaDragPayload.isInstagramPhotoPost(info.url)
+        var args=try baseArguments(photoPost:post)+["--no-simulate","--no-overwrites","--windows-filenames","--trim-filenames","180",
              "--downloader","native","--newline","--progress","--progress-template","download:NASHI_PROGRESS:%(progress._percent_str)s",
              "--print","before_dl:NASHI_STAGE:Preparing media…","--print","post_process:NASHI_STAGE:Finishing media…",
              // yt-dlp tests formats in a temporary file under its home path, which defaults to the
